@@ -46,6 +46,7 @@ from pathlib import Path
 import Foundation
 import Quartz
 import Vision
+from tqdm import tqdm
 
 PHOTOS_LIBRARY_ROOT = Path(
     "/Volumes/Phototheque SSD/Photothèque.photoslibrary/originals"
@@ -79,9 +80,8 @@ def collect_pending_images(root: Path, already_found: set[str]) -> list[str]:
     """Walk the tree once, reporting live progress, and return the full
     paths of images not already recorded in a previous run."""
     pending: list[str] = []
-    dirs_scanned = 0
-    for dirpath, _, filenames in os.walk(root):
-        dirs_scanned += 1
+    walk = tqdm(os.walk(root), desc="Counting pictures", unit="folder")
+    for dirpath, _, filenames in walk:
         for filename in filenames:
             ext = Path(filename).suffix.lower()
             if ext not in IMAGE_EXTENSIONS:
@@ -90,28 +90,8 @@ def collect_pending_images(root: Path, already_found: set[str]) -> list[str]:
             if full_path in already_found:
                 continue
             pending.append(full_path)
-        sys.stdout.write(
-            f"\rCounting pictures... {len(pending)} found "
-            f"({dirs_scanned} folders scanned)\033[K"
-        )
-        sys.stdout.flush()
-    sys.stdout.write("\n")
+        walk.set_postfix(found=len(pending))
     return pending
-
-
-def render_progress_bar(fraction: float, width: int = 30) -> str:
-    filled = int(width * fraction)
-    return "#" * filled + "-" * (width - filled)
-
-
-def print_status(k: int, n: int, matched: int) -> None:
-    fraction = k / n if n else 1.0
-    bar = render_progress_bar(fraction)
-    sys.stdout.write(
-        f"\rProcessing picture {k}/{n} [{bar}] {fraction * 100:5.1f}% "
-        f"- {matched} with faces\033[K"
-    )
-    sys.stdout.flush()
 
 
 def unique_destination(dest_folder: Path, filename: str) -> Path:
@@ -156,7 +136,8 @@ def main():
     matched = len(already_found)
 
     with open(output_file, "a") as out:
-        for full_path in pending:
+        progress = tqdm(pending, desc="Processing pictures", unit="photo")
+        for full_path in progress:
             scanned += 1
             filename = os.path.basename(full_path)
             try:
@@ -166,13 +147,16 @@ def main():
                     out.flush()
                     if copy_dest is not None:
                         dest = unique_destination(copy_dest, filename)
-                        shutil.copy2(full_path, dest)
+                        # copyfile (not copy2) - copy2 propagates st_flags via
+                        # chflags, which carries Photos' uchg (user-immutable)
+                        # flag onto the copy and then blocks even xattr/rm on
+                        # the destination file.
+                        shutil.copyfile(full_path, dest)
             except Exception as e:  # noqa: BLE001 - one bad file shouldn't abort the whole scan
-                sys.stdout.write(f"\nSkipped (error): {full_path} ({e})\n")
+                tqdm.write(f"Skipped (error): {full_path} ({e})")
 
-            print_status(scanned, total, matched)
+            progress.set_postfix(faces=matched)
 
-    sys.stdout.write("\n")
     print(f"Done. Scanned {scanned} new images this run.")
     print(f"Total photos with at least one face: {matched}")
     print(f"List saved to: {output_file.resolve()}")
